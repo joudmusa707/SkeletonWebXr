@@ -1,165 +1,79 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import * as THREE from "three";
-import { useThree } from "@react-three/fiber";
+import { useEffect, useRef, useState } from "react";
 import { useGLTF } from "@react-three/drei";
-import { useFrame } from "@react-three/fiber";
-import { InfoCard } from "./InfoCard";
-export const PART_IDS = [
-  "skull_head",
-  "ribcage_spine",
-  "pelvis",
-  "left_arm",
-  "left_hand",
-  "right_arm",
-  "right_hand",
-  "left_leg",
-  "right_leg",
-];
+import { useXR } from "@react-three/xr";
+import { InfoCard, CARD_FOCUS_SHIFT, CARD_W, CARD_H, GAP } from "./InfoCard";
+import { GhostParts } from "./GhostParts";
+import { PART_IDS, HOME, SNAP_DISTANCE } from "../skeletonConfig.js";
+import { usePartAppearance } from "../hooks/usePartAppearance.js";
+import { usePartDrag } from "../hooks/usePartDrag.js";
+import { useSnapBack } from "../hooks/useSnapBack.js";
+import { useCameraFocus } from "../hooks/useCameraFocus.js";
 
-const _normal = new THREE.Vector3();
-const _worldPos = new THREE.Vector3();
-const _hitPoint = new THREE.Vector3();
-const HOME = new THREE.Vector3(0, 0, 0);
-const SNAP_DISTANCE = 0.15;
+export { PART_IDS }; // kept so any file that imports PART_IDS from here still works
 
-function beginDrag(mesh, camera, point) {
-  mesh.parent.updateWorldMatrix(true, false);
-  camera.getWorldDirection(_normal);
-  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(_normal, point);
-  mesh.getWorldPosition(_worldPos);
-  const offset = _worldPos.clone().sub(point);
-  return { mesh, plane, offset };
-}
+// Size of the info card, used to fit part + card on screen.
+const CARD_SIZE = { width: CARD_W, height: CARD_H, gap: GAP };
 
-function dragTo(drag, ray) {
-  if (!ray.intersectPlane(drag.plane, _hitPoint)) return;
-  _hitPoint.add(drag.offset);
-  drag.mesh.parent.worldToLocal(_hitPoint);
-  drag.mesh.position.copy(_hitPoint);
-}
 // Put skeleton_split.glb in the public folder.
 export function Skeleton({ scale = 2.5, position = [0, 0, 0], onHoverChange }) {
-  // `nodes` is an object that maps each node name in the file to its Three.js object.
   const { nodes } = useGLTF("/skeleton_split.glb");
-  const materials = useMemo(() => {
-    const entries = [];
-    for (const id of PART_IDS) {
-      const baseMaterial = nodes[id]?.material;
-      if (baseMaterial) {
-        const material = baseMaterial.clone();
-        entries.push([id, material]);
-      }
-    }
-    return Object.fromEntries(entries);
-  }, [nodes]);
+  const inXR = useXR((s) => s.mode) != null; // true inside a headset
+
+  const meshesRef = useRef({}); // id -> mesh, used by the info card and the camera
   const [hoveredId, setHoveredId] = useState(null);
-  const dragRef = useRef(null);
-  const get = useThree((state) => state.get);
-  const [draggingId, setDraggingId] = useState(null);
-  const activeId = draggingId ?? hoveredId;
-  const [detectedIds, setDetectedIds] = useState([]);
-  const snapping = useRef(new Set());
-  const meshesRef = useRef({});
+  const [detachedIds, setDetachedIds] = useState([]);
 
-  useFrame((_, delta) => {
-    for (const mesh of snapping.current) {
-      mesh.position.lerp(HOME, 1 - Math.exp(-12 * delta));
-      if (mesh.position.distanceTo(HOME) < 0.001) {
-        mesh.position.copy(HOME);
-        snapping.current.delete(mesh);
-      }
-    }
+  // The LAST id in the list is the part grabbed most recently that is still out.
+  // Only that part gets an info card, so cards never pile up on each other.
+  const cardId = detachedIds[detachedIds.length - 1]; // undefined when nothing is out
+
+  const { snapHome, cancelSnap } = useSnapBack();
+  const { focusOn, returnToStart, cancelFocus } = useCameraFocus({
+    meshesRef,
+    sideShift: CARD_FOCUS_SHIFT,
+    cardSize: CARD_SIZE,
   });
-  function markDetected(id) {
-    setDetectedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+
+  function markDetached(id) {
+    // Put this id at the END of the list: the last item is the most recently grabbed.
+    setDetachedIds((prev) => [...prev.filter((x) => x !== id), id]);
   }
+
   function markAttached(id) {
-    setDetectedIds((prev) => prev.filter((x) => x !== id));
+    setDetachedIds((prev) => prev.filter((x) => x !== id));
   }
 
-  //cleanup
-  useEffect(() => {
-    return () => {
-      Object.values(materials).forEach((mat) => mat?.dispose?.());
-    };
-  }, [materials]);
-  // Glow
-  useEffect(() => {
-    for (const id of PART_IDS) {
-      const material = materials[id];
-      if (!material) continue;
-      if (id === activeId) {
-        material.emissive.set("#fff200");
-        material.emissiveIntensity = 0.6;
-      } else {
-        material.emissive.set("#000000");
-        material.emissiveIntensity = 0;
-      }
-    }
-  }, [activeId, materials]);
+  // True when every part is at (or within snapping distance of) its home position.
+  function allPartsHome() {
+    return PART_IDS.every((pid) => {
+      const m = meshesRef.current[pid];
+      return !m || m.position.distanceTo(HOME) < SNAP_DISTANCE;
+    });
+  }
 
-  // Cursor: open hand over a part, closed hand while dragging
-  useEffect(() => {
-    document.body.style.cursor = draggingId
-      ? "grabbing"
-      : hoveredId
-        ? "grab"
-        : "default";
-    return () => {
-      document.body.style.cursor = "default";
-    };
-  }, [hoveredId, draggingId]);
+  const { draggingId, handlers } = usePartDrag({
+    onGrab: (mesh) => {
+      cancelSnap(mesh); // stop any glide still running on this part
+      cancelFocus(); // cancel any camera focus or return
+      markDetached(mesh.name);
+    },
+    onRelease: (mesh, id) => {
+      if (mesh.position.distanceTo(HOME) < SNAP_DISTANCE) {
+        snapHome(mesh);
+        markAttached(id);
+        if (!inXR && allPartsHome()) returnToStart(); // camera moves only on a normal screen
+      } else if (!inXR) {
+        focusOn(id); // in VR we leave the camera alone
+      }
+    },
+  });
+
+  const materials = usePartAppearance(nodes, hoveredId, draggingId);
 
   // Tell the parent which part is hovered (hover only, not dragging)
   useEffect(() => {
     onHoverChange?.(hoveredId);
   }, [hoveredId, onHoverChange]);
-  function setOrbit(enabled) {
-    const controls = get().controls;
-    if (controls) controls.enabled = enabled;
-  }
-
-  function startDrag(e) {
-    e.stopPropagation();
-    if (dragRef.current) return;
-    const mesh = e.eventObject;
-    e.target.setPointerCapture(e.pointerId);
-    snapping.current.delete(mesh);
-    dragRef.current = {
-      id: mesh.name,
-      pointerId: e.pointerId,
-      target: e.target,
-      ...beginDrag(mesh, e.camera, e.point),
-    };
-    setOrbit(false);
-    markDetected(mesh.name);
-    setDraggingId(mesh.name);
-  }
-
-  function endDrag(e) {
-    const drag = dragRef.current;
-
-    if (!drag || (e && drag.pointerId !== e.pointerId)) return;
-    dragRef.current = null;
-    setDraggingId(null);
-    setOrbit(true);
-    if (drag.mesh.position.distanceTo(HOME) < SNAP_DISTANCE) {
-      snapping.current.add(drag.mesh);
-      markAttached(drag.id);
-    }
-    try {
-      drag.target.releasePointerCapture(drag.pointerId);
-    } catch (err) {
-      console.warn("Failed to release pointer capture", err);
-    }
-  }
-
-  function moveDrag(e) {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    e.stopPropagation();
-    dragTo(drag, e.ray);
-  }
 
   return (
     <group scale={scale} position={position}>
@@ -179,35 +93,22 @@ export function Skeleton({ scale = 2.5, position = [0, 0, 0], onHoverChange }) {
           onPointerOut={() => {
             setHoveredId((prev) => (prev === id ? null : prev));
           }}
-          onPointerDown={startDrag}
-          onPointerUp={endDrag}
-          onPointerMove={moveDrag}
-          onPointerCancel={endDrag}
-          onLostPointerCapture={endDrag}
+          {...handlers}
         />
       ))}
-      {detectedIds.map((id) => (
-        <mesh
-          key={`ghost-${id}`}
-          geometry={nodes[id].geometry}
-          raycast={() => null}
-        >
-          <meshBasicMaterial
-            color="#00e5ff"
-            transparent
-            opacity={0.18}
-            depthWrite={false}
-          />
-        </mesh>
-      ))}
-      {detectedIds.map((id) => (
+
+      {/* Ghost at home for every detached part */}
+      <GhostParts nodes={nodes} ids={detachedIds} />
+
+      {/* One info card only: for the part grabbed most recently that is still out */}
+      {cardId && (
         <InfoCard
-          key={id}
-          id={id}
-          geometry={nodes[id].geometry}
+          key={cardId}
+          id={cardId}
+          geometry={nodes[cardId].geometry}
           meshesRef={meshesRef}
         />
-      ))}
+      )}
     </group>
   );
 }

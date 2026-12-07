@@ -3,12 +3,14 @@ import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { PART_INFO } from "./partInfo.js";
 
-import { Billboard } from "@react-three/drei";
+const _head = new THREE.Vector3(); // reused every frame
 const PX_W = 1024; // canvas size in pixels
 const PX_H = 720;
-const CARD_W = 0.9; // card size in the 3D scene (the skeleton is 2.0 tall)
-const CARD_H = CARD_W * (PX_H / PX_W);
-const GAP = 0.08;
+export const CARD_W = 0.9; // card size in the 3D scene (the skeleton is 2.0 tall)
+export const CARD_H = CARD_W * (PX_H / PX_W);
+export const GAP = 0.08;
+// How far the camera shifts sideways so the part AND its card are centred together.
+export const CARD_FOCUS_SHIFT = (GAP + CARD_W) / 2;
 
 // Split text into lines that fit inside maxWidth pixels.
 function wrapLines(ctx, text, maxWidth) {
@@ -85,6 +87,7 @@ function drawCard(info) {
   }
   return canvas;
 }
+
 export function InfoCard({ id, geometry, meshesRef }) {
   const info = PART_INFO[id];
   const groupRef = useRef(null);
@@ -113,15 +116,23 @@ export function InfoCard({ id, geometry, meshesRef }) {
     );
   }, [geometry]);
 
-  // Every frame: follow the part, even while it is being dragged.
-  useFrame(() => {
+  // Every frame: follow the part, then turn to face the player.
+  useFrame((state) => {
     const mesh = meshesRef.current[id];
-    if (!mesh || !groupRef.current) return;
-    groupRef.current.position.copy(mesh.position).add(offset);
+    const group = groupRef.current;
+    if (!mesh || !group) return;
+    group.position.copy(mesh.position).add(offset);
+
+    // In VR face the headset, on a normal screen face the camera.
+    const head = state.gl.xr.isPresenting
+      ? state.gl.xr.getCamera()
+      : state.camera;
+    head.getWorldPosition(_head);
+    group.lookAt(_head);
   });
 
   return (
-    <Billboard ref={groupRef}>
+    <group ref={groupRef}>
       <mesh raycast={() => null} renderOrder={10}>
         <planeGeometry args={[CARD_W, CARD_H]} />
         <meshBasicMaterial
@@ -131,6 +142,6 @@ export function InfoCard({ id, geometry, meshesRef }) {
           depthTest={false}
         />
       </mesh>
-    </Billboard>
+    </group>
   );
 }
