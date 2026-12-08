@@ -1,9 +1,24 @@
-import react, { reactCompilerPreset } from "@vitejs/plugin-react";
-import babel from "@rolldown/plugin-babel";
 import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
 import basicSsl from "@vitejs/plugin-basic-ssl";
-// https://vite.dev/config/
+
 export default defineConfig({
-  plugins: [react(), babel({ presets: [reactCompilerPreset()] }), basicSsl()],
-  resolve: { dedupe: ["react", "react-dom", "three"] },
+  plugins: [react(), basicSsl()],
+  resolve: {
+    dedupe: ["react", "react-dom", "three"],
+  },
+  server: {
+    host: true,
+    hmr: {
+      protocol: "wss",
+      host: "localhost",
+    },
+    proxy: {
+      "/socket.io": {
+        target: "http://localhost:3001",
+        ws: true,
+        changeOrigin: true,
+      },
+    },
+  },
 });

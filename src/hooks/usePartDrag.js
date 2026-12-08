@@ -41,7 +41,9 @@ export function usePartDrag({ onGrab, onRelease }) {
 
   function startDrag(e) {
     e.stopPropagation();
+
     if (dragRef.current) return;
+    if (e.pointerTyper === "touch") return;
     const mesh = e.eventObject;
     try {
       e.target.setPointerCapture(e.pointerId);
@@ -103,6 +105,20 @@ export function usePartDrag({ onGrab, onRelease }) {
       console.warn("Failed to release pointer capture", err);
     }
   }
+  // Stop a drag WITHOUT treating it as a release (used when the server refuses my grab).
+  function cancelDrag(id) {
+    const drag = dragRef.current;
+    if (!drag || (id && drag.id !== id)) return;
+    dragRef.current = null;
+    drag.cleanup?.();
+    setDraggingId(null);
+    setOrbit(true);
+    try {
+      drag.target.releasePointerCapture(drag.pointerId);
+    } catch (err) {
+      console.warn("Failed to release pointer capture", err);
+    }
+  }
 
   // If the component goes away mid-drag, remove the window listeners.
   useEffect(() => {
@@ -117,5 +133,5 @@ export function usePartDrag({ onGrab, onRelease }) {
     onLostPointerCapture: endDrag,
   };
 
-  return { draggingId, handlers };
+  return { draggingId, handlers, cancelDrag };
 }

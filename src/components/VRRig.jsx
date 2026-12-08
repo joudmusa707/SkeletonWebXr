@@ -5,6 +5,7 @@ import { GrabDisc } from "./GrabDisc.jsx";
 import { ScaleKnob } from "./ScaleKnob.jsx";
 import { RotateKnob } from "./RotateKnob.jsx";
 import { ResetButton } from "./ResetButton.jsx";
+import { useTwoHandScale } from "../hooks/useTwoHandScale.js";
 
 // Smallest and biggest the skeleton may be (relative to the VR starting size).
 const MIN_SCALE = 0.4;
@@ -13,6 +14,7 @@ const MAX_SCALE = 2;
 // The group the handles move. In VR it also shows the disc, knobs and reset button.
 export function VRRig({ inXR, children }) {
   const targetRef = useRef(null);
+  useTwoHandScale(targetRef, { min: MIN_SCALE, max: MAX_SCALE, enabled: inXR });
   const [ready, setReady] = useState(false);
   const [skeletonKey, setSkeletonKey] = useState(0);
 
@@ -47,7 +49,6 @@ export function VRRig({ inXR, children }) {
       {inXR && ready && (
         <>
           <GrabDisc targetRef={targetRef} />
-          <ScaleKnob targetRef={targetRef} />
           <RotateKnob targetRef={targetRef} />
           <ResetButton onReset={reset} />
         </>
