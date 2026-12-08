@@ -1,6 +1,12 @@
 import express from "express";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import { createServer } from "http";
 import { Server } from "socket.io";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const distDir = path.join(__dirname, "..", "dist"); // the built React app
 
 const PORT = Number(process.env.PORT) || 3001;
 const MIN_INTERVAL_MS = 20; // one socket may send the same message for the same bone at most every 20 ms
@@ -24,6 +30,24 @@ const app = express();
 app.get("/health", (_req, res) =>
   res.json({ ok: true, name: "skeleton-server" }),
 );
+
+// In production, serve the built React app from this same server, so the app and
+// the live connection share ONE https address (no CORS, no separate hosting).
+const indexFile = path.join(distDir, "index.html");
+if (fs.existsSync(indexFile)) {
+  app.use(express.static(distDir));
+  app.use((req, res, next) => {
+    // Only page requests get index.html, never /health or the socket connection
+    if (req.method !== "GET") return next();
+    if (req.path === "/health" || req.path.startsWith("/socket.io"))
+      return next();
+    res.sendFile(indexFile);
+  });
+} else {
+  console.log(
+    "No ../dist folder found: serving the API only (run npm run build first).",
+  );
+}
 
 const httpServer = createServer(app);
 const io = new Server(httpServer);
